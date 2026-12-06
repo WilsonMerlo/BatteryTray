@@ -29,6 +29,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
     DateTime _ignoreConfigChangesUntil;
     Icon? _icon;
     int _refreshing;
+    bool _balloonIsFix;
+    bool _fixOffered;
+    bool _repairing;
 
     public TrayApplicationContext()
     {
@@ -42,6 +45,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _popup.RefreshRequested += RefreshNow;
         _popup.TrayDeviceRequested += SetTrayDevice;
         _popup.HideDeviceRequested += HideDevice;
+        _popup.FixRequested += _ => RepairMouse();
 
         _menu = new ContextMenuStrip();
         _menu.Opening += (_, _) => BuildMenu();
@@ -49,6 +53,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _tray = new NotifyIcon { ContextMenuStrip = _menu, Text = "BatteryTray" };
         _tray.MouseClick += OnTrayClick;
+        _tray.BalloonTipClicked += (_, _) => { if (_balloonIsFix) RepairMouse(); };
         UpdateTrayIcon();
         _tray.Visible = true;
 
@@ -66,7 +71,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     /// <param name="previous">Monitor que se reemplaza: se espera a que termine su consulta antes de arrancar.</param>
     void StartMonitor(BatteryMonitor? previous = null)
     {
-        var monitor = new BatteryMonitor(ProviderFactory.Create(_config), _config);
+        var monitor = new BatteryMonitor(ProviderFactory.Create(_config), _config, AppPaths.DevicesFile);
         monitor.Updated += (_, devices) => _ui.Post(_ => OnUpdated(monitor, devices), null);
         monitor.LowBattery += (_, d) => _ui.Post(_ => OnLowBattery(monitor, d), null);
         _monitor = monitor;
@@ -91,11 +96,46 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _lastUpdate = DateTimeOffset.Now;
         UpdateTrayIcon();
         UpdatePopup();
+        OfferFixes();
+    }
+
+    /// <summary>Una vez por sesión: avisa que hay un dispositivo que Windows no deja leer y cómo arreglarlo.</summary>
+    void OfferFixes()
+    {
+        if (_fixOffered || _repairing) return;
+        var d = _devices.FirstOrDefault(x => x.Fix == Fixes.MousePermissions);
+        if (d is null) return;
+        _fixOffered = true;
+        _balloonIsFix = true;
+        _tray.ShowBalloonTip(15_000, "BatteryTray: no se puede leer el mouse",
+            $"Windows no deja leer la batería de {d.Name}. Hacé clic acá para repararlo (pide permiso de administrador).",
+            ToolTipIcon.Warning);
+    }
+
+    void RepairMouse()
+    {
+        if (_repairing) return;
+        _repairing = true;
+        Task.Run(async () =>
+        {
+            var ok = await MouseRepair.RunElevatedAsync();
+            // Windows tarda un momento en volver a crear el mouse.
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            _ui.Post(_ =>
+            {
+                _repairing = false;
+                RefreshNow();
+                if (!ok) return;
+                _balloonIsFix = false;
+                _tray.ShowBalloonTip(8000, "BatteryTray", "Permisos del mouse reparados. Si en un rato no aparece la batería, desenchufá y enchufá el receptor.", ToolTipIcon.Info);
+            }, null);
+        });
     }
 
     void OnLowBattery(BatteryMonitor source, BatteryReading d)
     {
         if (source != _monitor || !_config.Notifications) return;
+        _balloonIsFix = false;
         // En Windows 10/11 el "balloon" de NotifyIcon se muestra como notificación nativa (toast).
         _tray.ShowBalloonTip(10_000, "Batería baja", $"{d.Name}: {d.Level} %", ToolTipIcon.Warning);
     }

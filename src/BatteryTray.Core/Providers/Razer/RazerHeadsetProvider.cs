@@ -27,7 +27,15 @@ public sealed class RazerHeadsetProvider : IBatteryProvider
         {
             ct.ThrowIfCancellationRequested();
             var reading = QueryDevice(dev, ct);
-            if (reading is null) continue;
+            if (reading is null)
+            {
+                // Receptor enchufado pero el headset no contesta (apagado o con apagado automático):
+                // igual se muestra, así se ve que el receptor está y el monitor conserva el último nivel.
+                var id = IdFor(dev);
+                if (!_seen.ContainsKey(id))
+                    readings[id] = Silent(dev, id);
+                continue;
+            }
             readings[reading.Id] = reading;
             _seen[reading.Id] = reading;
         }
@@ -35,16 +43,30 @@ public sealed class RazerHeadsetProvider : IBatteryProvider
         // Respondía y ahora no: headset apagado, fuera de alcance o enchufado por cable.
         foreach (var (id, last) in _seen)
             if (!readings.ContainsKey(id))
-                readings[id] = last with { Connected = false, Level = null, Note = "Sin respuesta (¿headset apagado o conectado por cable?)" };
+                readings[id] = last with { Connected = false, Level = null, Note = "Sin respuesta (¿headset apagado?)" };
 
         return readings.Values.ToList();
     }
 
+    static string ProductFor(HidDevice dev) => SafeProductName(dev) ?? RazerHeadsetProtocol.Models[dev.ProductID];
+
+    static string IdFor(HidDevice dev) => "razer:" + ProductFor(dev).Trim().ToLowerInvariant().Replace(' ', '-');
+
+    BatteryReading Silent(HidDevice dev, string id) => new()
+    {
+        Id = id,
+        Name = ProductFor(dev),
+        Source = Name,
+        Kind = DeviceKind.Headset,
+        HardwareId = BatteryReading.Hw(RazerVid, dev.ProductID),
+        Connected = false,
+        Note = "Sin respuesta (¿headset apagado?)",
+    };
+
     BatteryReading? QueryDevice(HidDevice dev, CancellationToken ct)
     {
-        var model = RazerHeadsetProtocol.Models[dev.ProductID];
-        var product = SafeProductName(dev) ?? model;
-        var id = "razer:" + product.Trim().ToLowerInvariant().Replace(' ', '-');
+        var product = ProductFor(dev);
+        var id = IdFor(dev);
 
         HidStream? stream = null;
         try
@@ -70,6 +92,7 @@ public sealed class RazerHeadsetProvider : IBatteryProvider
                 Name = product,
                 Source = Name,
                 Kind = DeviceKind.Headset,
+                HardwareId = BatteryReading.Hw(RazerVid, dev.ProductID),
                 Level = percent,
                 Charging = charging,
             };

@@ -23,11 +23,12 @@ internal static class AutoStart
         }
     }
 
-    public static void Set(bool enabled)
+    /// <param name="exePath">Ejecutable a registrar (null = este).</param>
+    public static void Set(bool enabled, string? exePath = null)
     {
         using var key = Registry.CurrentUser.CreateSubKey(RunKey);
         if (enabled)
-            key.SetValue(ValueName, Command);
+            key.SetValue(ValueName, exePath is null ? Command : $"\"{exePath}\"");
         else
             key.DeleteValue(ValueName, throwOnMissingValue: false);
     }

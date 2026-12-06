@@ -109,6 +109,7 @@ public sealed class GenericHidBatteryProvider : IBatteryProvider
             return new BatteryReading
             {
                 Id = $"hid:{dev.VendorID:X4}:{dev.ProductID:X4}",
+                HardwareId = BatteryReading.Hw(dev.VendorID, dev.ProductID),
                 Name = name,
                 Source = Name,
                 Kind = GuessKind(dev),

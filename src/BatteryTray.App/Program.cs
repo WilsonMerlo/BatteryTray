@@ -25,6 +25,20 @@ internal static class Program
         if (args.Length >= 2 && args[0] == "--preview")
             return Preview.Run(args[1]);
 
+        // Proceso elevado que lanza la app para reparar los permisos del mouse.
+        if (args.Length >= 1 && args[0] == MouseRepair.Argument)
+            return MouseRepair.RunAsAdmin(args.Skip(1));
+
+        // Instalar/actualizar sin preguntar.
+        if (args.Length >= 1 && args[0] == Installer.SilentArgument)
+            return Installer.Install(showErrors: false) ? 0 : 1;
+
+        var firstRun = !File.Exists(AppPaths.ConfigFile);
+
+        // Abierto desde Descargas (o una versión nueva): ofrecer instalarlo en su carpeta fija.
+        if (args.Length == 0 && Installer.IsPublishedSingleFile && !Installer.IsInstalledCopy && Installer.OfferInstall())
+            return 0;
+
         // Una sola instancia por usuario.
         using var mutex = new Mutex(initiallyOwned: true, @"Local\BatteryTray.App", out var isFirst);
         if (!isFirst)
@@ -34,6 +48,13 @@ internal static class Program
         }
 
         Log.Info($"BatteryTray iniciado ({Environment.ProcessPath})");
+
+        // Primera vez en esta PC (p. ej. después de formatear) desde la carpeta instalada: que arranque con Windows.
+        if (firstRun && Installer.IsInstalledCopy)
+        {
+            try { AutoStart.Set(true); Log.Info("Primera ejecución: inicio con Windows activado"); }
+            catch (Exception ex) { Log.Error("No se pudo activar el inicio con Windows", ex); }
+        }
         Application.Run(new TrayApplicationContext());
         return 0;
     }

@@ -34,4 +34,26 @@ public sealed record BatteryReading
 
     /// <summary>Aclaración para el usuario (por qué no hay datos, etc.).</summary>
     public string? Note { get; init; }
+
+    /// <summary>
+    /// VID:PID del aparato ("37D7:2401"), si se conoce. Sirve para no mostrar dos veces el mismo
+    /// dispositivo cuando lo ven dos proveedores (p. ej. el proveedor de Flydigi y el de mandos de Windows).
+    /// </summary>
+    public string? HardwareId { get; init; }
+
+    /// <summary>
+    /// Lectura de respaldo: si otro proveedor informa el mismo <see cref="HardwareId"/>, gana el otro.
+    /// </summary>
+    public bool Fallback { get; init; }
+
+    /// <summary>Arreglo que la app puede ofrecer para este dispositivo (ver <see cref="Fixes"/>), o null.</summary>
+    public string? Fix { get; init; }
+
+    public static string Hw(int vid, int pid) => $"{vid:X4}:{pid:X4}";
+}
+
+public static class Fixes
+{
+    /// <summary>Windows no deja abrir el mouse: reparar la seguridad de la clase Mouse (pide administrador).</summary>
+    public const string MousePermissions = "mouse-permissions";
 }

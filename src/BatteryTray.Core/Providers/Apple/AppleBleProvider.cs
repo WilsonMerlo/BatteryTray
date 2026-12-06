@@ -4,6 +4,7 @@ using BatteryTray.Core.Config;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Enumeration;
+using Windows.Devices.Radios;
 using Windows.Storage.Streams;
 
 namespace BatteryTray.Core.Providers.Apple;
@@ -48,11 +49,14 @@ public sealed partial class AppleBleProvider : IBatteryProvider
             await ScanAsync(ct);
 
         var readings = new List<BatteryReading>();
+        var radioOff = _scanFailing && await BluetoothIsOffAsync();
 
         foreach (var p in paired)
         {
             _seen.TryGetValue(p.Pid, out var obs);
-            readings.Add(ToReading(p.Pid, obs, p.Connected));
+            var reading = ToReading(p.Pid, obs, p.Connected);
+            if (radioOff) reading = reading with { Note = "El Bluetooth de Windows está apagado" };
+            readings.Add(reading);
         }
 
         if (!_config.OnlyPairedModels)
@@ -78,7 +82,7 @@ public sealed partial class AppleBleProvider : IBatteryProvider
         };
 
         if (obs is null)
-            return reading with { Note = "Sin datos todavía: sacá los auriculares o abrí el estuche cerca de la PC" };
+            return reading with { Note = "Sin datos: abrí el estuche cerca de la PC" };
 
         var s = obs.Status;
         if (!model.Dual)
@@ -160,6 +164,20 @@ public sealed partial class AppleBleProvider : IBatteryProvider
             if (Log.Verbose)
                 Log.Debug($"Apple: 0x{status.ModelPid:X4} RSSI {e.RawSignalStrengthInDBm} L={status.Left} R={status.Right} " +
                           $"estuche={status.Case} [{Convert.ToHexString(data)}]");
+        }
+    }
+
+    /// <summary>true si no hay ninguna radio Bluetooth encendida (apagada, o adaptador desconectado).</summary>
+    static async Task<bool> BluetoothIsOffAsync()
+    {
+        try
+        {
+            var radios = (await Radio.GetRadiosAsync()).Where(r => r.Kind == RadioKind.Bluetooth).ToList();
+            return radios.All(r => r.State != RadioState.On);
+        }
+        catch
+        {
+            return false;   // sin permiso para ver las radios: no se sabe
         }
     }
 

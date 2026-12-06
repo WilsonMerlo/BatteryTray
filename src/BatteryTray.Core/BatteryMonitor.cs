@@ -13,6 +13,10 @@ namespace BatteryTray.Core;
 ///  - Si una lectura llega sin nivel (dispositivo dormido, etc.), se conserva el nivel anterior.
 ///  - Si la consulta anterior de un proveedor sigue colgada (p. ej. una llamada HID que no vuelve),
 ///    no se lanza otra encima: dos consultas a la vez al mismo receptor se pisan los comandos.
+///  - Si dos proveedores ven el mismo aparato (mismo HardwareId), se muestra solo el principal:
+///    la lectura de respaldo (mandos de Windows) queda oculta.
+///  - Con un archivo de estado, la última lectura de cada dispositivo sobrevive a los reinicios:
+///    al arrancar aparecen como desconectados hasta que su proveedor los vuelve a ver.
 /// </summary>
 public sealed class BatteryMonitor : IDisposable
 {
@@ -27,12 +31,33 @@ public sealed class BatteryMonitor : IDisposable
     readonly HashSet<string> _lowNotified = [];
     readonly SemaphoreSlim _pollLock = new(1, 1);
     readonly ConcurrentDictionary<IBatteryProvider, Task> _running = new();
+    readonly string? _statePath;
     CancellationTokenSource? _loopCts;
 
-    public BatteryMonitor(IReadOnlyList<IBatteryProvider> providers, AppConfig config)
+    /// <param name="statePath">Archivo donde se recuerdan las últimas lecturas (null = no recordar).</param>
+    public BatteryMonitor(IReadOnlyList<IBatteryProvider> providers, AppConfig config, string? statePath = null)
     {
         _providers = providers;
         _config = config;
+        _statePath = statePath;
+        if (statePath is null) return;
+
+        var known = providers.Select(p => p.Name).ToHashSet();
+        foreach (var r in DeviceStateStore.Load(statePath))
+            if (known.Contains(r.Source) && !IsHidden(r.Id))
+                _devices[r.Id] = r;
+    }
+
+    bool IsHidden(string id) => _config.HiddenDevices.Contains(id, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Dispositivos a mostrar: sin los ocultos ni las lecturas de respaldo duplicadas.</summary>
+    List<BatteryReading> Visible()
+    {
+        var list = _devices.Values.Where(d => !IsHidden(d.Id)).ToList();
+        var primary = list.Where(d => !d.Fallback && d.HardwareId is not null)
+            .Select(d => d.HardwareId!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return list.Where(d => !(d.Fallback && d.HardwareId is not null && primary.Contains(d.HardwareId))).ToList();
     }
 
     /// <summary>Después de cada consulta, con la lista completa de dispositivos.</summary>
@@ -46,8 +71,7 @@ public sealed class BatteryMonitor : IDisposable
         get
         {
             lock (_devices)
-                return _devices.Values
-                    .Where(d => !_config.HiddenDevices.Contains(d.Id, StringComparer.OrdinalIgnoreCase))
+                return Visible()
                     .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
         }
@@ -103,6 +127,7 @@ public sealed class BatteryMonitor : IDisposable
 
             IReadOnlyList<BatteryReading> snapshot;
             List<BatteryReading> low;
+            List<BatteryReading> toSave;
             lock (_devices)
             {
                 foreach (var (provider, readings) in results)
@@ -110,7 +135,9 @@ public sealed class BatteryMonitor : IDisposable
                         Merge(provider, readings);
                 low = CheckLowBattery();
                 snapshot = Devices;
+                toSave = _devices.Values.Where(d => !IsHidden(d.Id)).ToList();
             }
+            if (_statePath is not null) DeviceStateStore.Save(_statePath, toSave);
 
             foreach (var d in low)
             {
@@ -162,7 +189,7 @@ public sealed class BatteryMonitor : IDisposable
         var seen = new HashSet<string>();
         foreach (var raw in readings)
         {
-            if (_config.HiddenDevices.Contains(raw.Id, StringComparer.OrdinalIgnoreCase)) continue;
+            if (IsHidden(raw.Id)) continue;
 
             var r = _config.Aliases.TryGetValue(raw.Id, out var alias) ? raw with { Name = alias } : raw;
             if (r.Level is null && _devices.TryGetValue(r.Id, out var prev) && prev.Level is not null)
@@ -181,14 +208,14 @@ public sealed class BatteryMonitor : IDisposable
 
         foreach (var (id, d) in _devices.ToList())
             if (d.Source == provider.Name && !seen.Contains(id) && d.Connected)
-                _devices[id] = d with { Connected = false };
+                _devices[id] = d with { Connected = false, Note = null };
     }
 
     List<BatteryReading> CheckLowBattery()
     {
         var threshold = _config.LowBatteryThreshold;
         var low = new List<BatteryReading>();
-        foreach (var d in _devices.Values)
+        foreach (var d in Visible())
         {
             if (d.Level is not int level) continue;
             var fresh = DateTimeOffset.Now - d.Timestamp < TimeSpan.FromMinutes(30);

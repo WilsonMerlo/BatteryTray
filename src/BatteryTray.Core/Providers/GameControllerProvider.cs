@@ -7,7 +7,12 @@ namespace BatteryTray.Core.Providers;
 /// compatibles) y que informe batería por Windows.Gaming.Input.
 ///
 /// Ojo: los mandos de Xbox informan la batería en pasos gruesos (vacío/bajo/medio/lleno),
-/// así que vas a ver valores como 70 % y no el número exacto.
+/// así que vas a ver valores como 70 % y no el número exacto. Los mandos de terceros en modo
+/// XInput (Flydigi, etc.) suelen informar un 100 % fijo: por eso estas lecturas son de respaldo y
+/// se ocultan si un proveedor propio ve el mismo VID:PID.
+///
+/// El id es "pad:VID:PID" (más "#2", "#3"… si hay varios iguales): el NonRoamableId de Windows
+/// cambia al enchufar el receptor en otro puerto y rompía los alias y la lista de ocultos.
 /// </summary>
 public sealed class GameControllerProvider : IBatteryProvider
 {
@@ -23,7 +28,8 @@ public sealed class GameControllerProvider : IBatteryProvider
     public Task<IReadOnlyList<BatteryReading>> QueryAsync(CancellationToken ct)
     {
         var readings = new List<BatteryReading>();
-        foreach (var rc in RawGameController.RawGameControllers)
+        var count = new Dictionary<string, int>();
+        foreach (var rc in RawGameController.RawGameControllers.OrderBy(c => c.NonRoamableId, StringComparer.Ordinal))
         {
             var report = rc.TryGetBatteryReport();
             // Con cable o sin batería: Windows devuelve NotPresent (o nada).
@@ -33,9 +39,13 @@ public sealed class GameControllerProvider : IBatteryProvider
                 ? (int)Math.Round(Math.Clamp(rem * 100.0 / full, 0, 100))
                 : null;
 
+            var hw = BatteryReading.Hw(rc.HardwareVendorId, rc.HardwareProductId);
+            var n = count[hw] = count.GetValueOrDefault(hw) + 1;
             readings.Add(new BatteryReading
             {
-                Id = $"pad:{rc.HardwareVendorId:X4}:{rc.HardwareProductId:X4}:{rc.NonRoamableId}",
+                Id = n == 1 ? $"pad:{hw}" : $"pad:{hw}#{n}",
+                HardwareId = hw,
+                Fallback = true,
                 Name = FriendlyName(rc),
                 Source = Name,
                 Kind = DeviceKind.Controller,

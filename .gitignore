@@ -5,3 +5,5 @@ obj/
 *.suo
 diag-*.txt
 publish/
+tools/clase-mouse-respaldo.txt
+tools/reparar-mouse-log.txt

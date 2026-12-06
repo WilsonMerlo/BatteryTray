@@ -36,6 +36,7 @@ internal sealed class DevicePopup : Form
     public event Action? RefreshRequested;
     public event Action<string?>? TrayDeviceRequested;
     public event Action<BatteryReading>? HideDeviceRequested;
+    public event Action<BatteryReading>? FixRequested;
 
     public DevicePopup()
     {
@@ -208,6 +209,12 @@ internal sealed class DevicePopup : Form
         var id = new ToolStripMenuItem($"Copiar id ({device.Id})");
         id.Click += (_, _) => Clipboard.SetText(device.Id);
 
+        if (device.Fix == Fixes.MousePermissions)
+        {
+            var fix = new ToolStripMenuItem("Reparar permisos del mouse (pide administrador)…") { Font = new Font(_rowMenu.Font, FontStyle.Bold) };
+            fix.Click += (_, _) => FixRequested?.Invoke(device);
+            _rowMenu.Items.AddRange([fix, new ToolStripSeparator()]);
+        }
         _rowMenu.Items.AddRange([pin, lowest, new ToolStripSeparator(), hide, id]);
         MenuTheming.Apply(_rowMenu, Theme.Current);
         _rowMenu.Show(this, location);

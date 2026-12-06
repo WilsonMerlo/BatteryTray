@@ -10,9 +10,13 @@ periféricos inalámbricos: mouse, teclado, auriculares, AirPods y mandos.
 
 ## Descargar
 
-En [Releases](../../releases) está `BatteryTray.exe`: un solo archivo, no hace falta instalar .NET.
-Copialo a una carpeta fija (por ejemplo `%LocalAppData%\Programs\BatteryTray`), ejecutalo y aparece
-el ícono en la bandeja. "Iniciar con Windows" se activa desde el menú del ícono.
+En [Releases](../../releases) está `BatteryTray.exe`: un solo archivo, no hace falta instalar .NET ni
+ser administrador. Abrilo desde donde lo descargaste y te ofrece instalarse: se copia a
+`%LocalAppData%\Programs\BatteryTray`, se activa "Iniciar con Windows" y queda el ícono en la bandeja.
+Abrir una versión más nueva de la misma forma actualiza la instalada. Sin preguntar: `BatteryTray.exe --instalar`.
+
+Después de formatear alcanza con eso: los dispositivos se detectan solos en cualquier puerto USB
+(se identifican por modelo, no por puerto) y la configuración se crea de nuevo.
 
 Si un dispositivo no aparece, ver [docs/dispositivos-nuevos.md](docs/dispositivos-nuevos.md) y usar `BatteryTray.Diag.exe` (también en Releases).
 
@@ -90,13 +94,30 @@ así la app detecta periféricos nuevos sin tocar código:
 | Razer (HID) | Cualquier periférico Razer con batería | Feature reports de 90 bytes (protocolo de OpenRazer). Tabla con ~80 PIDs de OpenRazer; los modelos desconocidos se prueban con los transaction IDs conocidos. |
 | Razer headset (HID) | BlackShark V2 Pro (2023 y Xbox) por su receptor 2.4 GHz | Reports de 64 B (ID 2) en la interfaz `FF00`: consultas `0x21` (batería) y `0x2A` (carga), protocolo de [blackshark-control](https://github.com/AbdullahSAhmad/blackshark-control) / OpenRazer PR #2862. |
 | Apple (BLE) | AirPods y Beats | Escucha 8 s por consulta, en modo pasivo, los advertisements "proximity pairing" (company ID `0x004C`, tipo `0x07`); no deja el escaneo prendido para no ocupar la banda de 2.4 GHz de los receptores. Resolución de 10 %. Solo muestra los modelos emparejados con la PC. |
-| Mandos | Cualquier mando reconocido por Windows | `Windows.Gaming.Input` → `TryGetBatteryReport()`. Los de Xbox informan en pasos gruesos. |
+| Mandos | Cualquier mando reconocido por Windows | `Windows.Gaming.Input` → `TryGetBatteryReport()`. Los de Xbox informan en pasos gruesos. Es una lectura de respaldo: si otro proveedor ve el mismo VID:PID (p. ej. el Vader en modo XInput, que acá informa un 100 % fijo), se muestra solo la del otro. |
 | Keychron (HID) | Teclados Keychron con el firmware propio (K8 HE "sunset") | Comando raw HID `0xCA` al teclado (cable) o a través del Keychron Link (2.4 GHz). Ver `firmware/k8he-sunset`. |
-| Flydigi (HID) | Vader 5 Pro, Apex 5/6 (cable o receptor) | Comando `GET_INFO` del protocolo de SDL; pasos de 20 %. Sin probar con el mando real. |
+| Flydigi (HID) | Vader 5 Pro, Apex 5/6 (cable, receptor o Dock 2 Pro) | Comando `GET_INFO` del protocolo de SDL (byte 11: estado + nivel 0-5). El Vader solo informa pasos de 20 %, así que el número no cambia hasta bajar un escalón. Probado con el Vader 5 Pro y el Dock 2 Pro. |
 | HID genérico | Cualquier dispositivo con el campo HID estándar de batería | Battery Strength (0x06:0x20) o State Of Charge (0x85), leído sin mandar comandos. |
 | Bluetooth (Windows) | Teclados, mouse, auriculares Bluetooth | Propiedad de batería de la pila BT de Windows + servicio GATT Battery (`0x180F`). |
 
 Si un proveedor falla, los demás siguen y sus dispositivos conservan la última lectura.
+
+Los dispositivos se identifican por modelo (VID:PID o nombre), no por el puerto USB: cambiar un
+receptor de puerto no los duplica ni rompe los alias o la lista de ocultos. La última lectura de cada
+uno se guarda en `%AppData%\BatteryTray\devices.json`, así después de reiniciar siguen en la lista
+("Desconectado · última lectura …") hasta que vuelven a responder; los que no responden en 30 días se olvidan.
+
+**Mouse Razer "Windows bloquea el acceso"**: la batería se lee por la colección HID del mouse. Si la
+clase de dispositivos Mouse de Windows tiene una seguridad restringida a administradores
+(`D:P(A;;GA;;;SY)(A;;GA;;;BA)`, la pone algún otro programa), ningún programa sin permisos de
+administrador puede abrirla y la app muestra el mouse con ese aviso en vez de la batería.
+La app lo detecta sola: avisa con una notificación y, con un clic en el aviso o en el mouse dentro
+de la ventana ("Reparar permisos del mouse"), se relanza como administrador (aviso de UAC), borra esa
+restricción (vuelve al comportamiento de fábrica de Windows) y reinicia el receptor USB del mouse
+(reiniciar solo la colección HID no alcanza; si igual sigue bloqueado, desenchufar y enchufar el receptor).
+Lo mismo a mano: `tools\Reparar-PermisosMouse.ps1` como administrador (guarda un respaldo; `-SoloVer`
+muestra el estado sin cambiar nada y `-Restaurar` la vuelve a poner). Si después de reiniciar la PC la
+restricción vuelve, la está poniendo algún programa instalado (anticheat, software de periféricos).
 
 ### Probar
 
@@ -166,7 +187,7 @@ src\BatteryTray.App\bin\Release\net8.0-windows10.0.19041.0\BatteryTray.exe
 | AirPods 4 ANC | Bluetooth clásico | BT `004C:201B` | Windows no expone batería; BLE proximity pairing con modelo `0x201B` (bytes `1B 20`) |
 | Mando Xbox | Xbox Wireless Adapter `045E:02FE` | `045E:0B12` | `Windows.Gaming.Input` devuelve `BatteryReport` (70 %, descargando) |
 | BlackShark V2 Pro Xbox | receptor 2.4 GHz | `1532:0A49` | MI_03 COL01: `FF00:0001`, in/out report #2 de 64 B (sin feature reports) |
-| Flydigi Vader 5 Pro | — | — | pendiente |
+| Flydigi Vader 5 Pro | Dock 2 Pro `37D7:6001` (2.4 GHz) | `37D7:2401` | MI_01: `FFA0:0001`, reports sin número de 33 B (`5A A5 01 02` → GET_INFO); MI_00 XInput (WGI informa 100 % fijo). El `2401` solo existe con el mando prendido |
 
 ## Licencia
 

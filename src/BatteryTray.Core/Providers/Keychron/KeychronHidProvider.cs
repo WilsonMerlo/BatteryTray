@@ -33,6 +33,16 @@ public sealed class KeychronHidProvider : IBatteryProvider
     /// <summary>Teclados que alguna vez respondieron por el receptor (si dejan de responder, están apagados).</summary>
     readonly Dictionary<string, BatteryReading> _seenViaReceiver = [];
 
+    /// <summary>
+    /// PID del teclado emparejado con cada receptor (por ruta del receptor). Por 2.4 GHz se pierde
+    /// más o menos uno de cada tres pedidos; si justo se pierde el de identidad, se usa este en vez
+    /// de inventar un teclado "0000" que aparecía duplicado.
+    /// </summary>
+    readonly Dictionary<string, int> _pidByReceiver = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Intentos por pedido: el Link pierde pedidos sueltos (y SignalRGB comparte el canal).</summary>
+    const int Attempts = 3;
+
     public string Name => "Keychron (HID)";
 
     public Task<IReadOnlyList<BatteryReading>> QueryAsync(CancellationToken ct) => Task.Run(() => Query(ct), ct);
@@ -54,7 +64,7 @@ public sealed class KeychronHidProvider : IBatteryProvider
         // Teclado que respondía por el receptor y ahora no: apagado, dormido o fuera de alcance.
         foreach (var (id, last) in _seenViaReceiver)
             if (!readings.ContainsKey(id))
-                readings[id] = last with { Connected = false, Level = null, Note = "Sin respuesta por 2.4 GHz (¿apagado o dormido?)" };
+                readings[id] = last with { Connected = false, Level = null, Note = "Sin respuesta (¿apagado o dormido?)" };
 
         return readings.Values.ToList();
     }
@@ -82,8 +92,29 @@ public sealed class KeychronHidProvider : IBatteryProvider
         if (status is null) return null;
 
         // El VID/PID del teclado viene en la respuesta del comando 0x01 por vía inalámbrica.
-        var identity = Exchange(stream, KeychronBatteryProtocol.CmdViaProtocolVersion, r => KeychronBatteryProtocol.ParseWirelessIdentity(r));
-        var pid = identity?.Pid ?? 0;
+        KeychronIdentity? identity = null;
+        for (var i = 0; i < Attempts && identity is null; i++)
+            identity = Exchange(stream, KeychronBatteryProtocol.CmdViaProtocolVersion, r => KeychronBatteryProtocol.ParseWirelessIdentity(r));
+
+        int pid;
+        if (identity is not null)
+        {
+            pid = identity.Pid;
+            _pidByReceiver[dev.DevicePath] = pid;
+        }
+        else if (_pidByReceiver.TryGetValue(dev.DevicePath, out var cached))
+        {
+            pid = cached;
+        }
+        else if (_seenViaReceiver.Count == 1)
+        {
+            pid = int.Parse(_seenViaReceiver.Keys.First()["keychron:".Length..], System.Globalization.NumberStyles.HexNumber);
+        }
+        else
+        {
+            Log.Debug($"Keychron: el receptor 0x{dev.ProductID:X4} respondió la batería pero no qué teclado es; se reintenta en la próxima consulta");
+            return null;
+        }
         var name = NameFor(pid);
 
         Log.Debug($"Keychron {name} (receptor 0x{dev.ProductID:X4}): {status}");
@@ -104,6 +135,7 @@ public sealed class KeychronHidProvider : IBatteryProvider
         return new BatteryReading
         {
             Id = $"keychron:{pid:X4}",
+            HardwareId = BatteryReading.Hw(KeychronVid, pid),
             Name = name,
             Source = Name,
             Kind = DeviceKind.Keyboard,
@@ -112,17 +144,22 @@ public sealed class KeychronHidProvider : IBatteryProvider
             Connected = true,
             Note = status.Measured ? null
                 : viaReceiver ? "Midiendo batería…"
-                : "Por cable el teclado no mide la batería: se muestra la última lectura inalámbrica",
+                : "Por cable no mide: última lectura inalámbrica",
         };
     }
 
     /// <summary>
-    /// Por 2.4 GHz, el primer pedido después de un rato de inactividad se pierde (despierta el
-    /// enlace); por eso se reintenta una vez.
+    /// Por 2.4 GHz se pierden pedidos sueltos (el primero después de un rato despierta el enlace,
+    /// y después más o menos uno de cada tres no tiene respuesta); por eso se reintenta.
+    /// Por cable con el firmware de fábrica no hay respuesta nunca: son 3 × 600 ms por consulta.
     /// </summary>
-    static KeychronBatteryStatus? SendBattery(HidStream stream) =>
-        Exchange(stream, KeychronBatteryProtocol.CmdBattery, r => KeychronBatteryProtocol.ParseBattery(r))
-        ?? Exchange(stream, KeychronBatteryProtocol.CmdBattery, r => KeychronBatteryProtocol.ParseBattery(r));
+    static KeychronBatteryStatus? SendBattery(HidStream stream)
+    {
+        for (var i = 0; i < Attempts; i++)
+            if (Exchange(stream, KeychronBatteryProtocol.CmdBattery, r => KeychronBatteryProtocol.ParseBattery(r)) is { } status)
+                return status;
+        return null;
+    }
 
     /// <summary>
     /// Envía un comando y espera la respuesta que empiece con el mismo id. Otras apps (SignalRGB,

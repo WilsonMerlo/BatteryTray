@@ -13,6 +13,15 @@ public sealed class FlydigiHidProvider : IBatteryProvider
 {
     static readonly TimeSpan ResponseTimeout = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>
+    /// Docks/receptores (Flydigi Dock 2 Pro "CD2"): no contestan GET_INFO. Cuando el mando está
+    /// conectado, el dock expone además el propio mando (p. ej. 0x2401), que es al que se le pregunta.
+    /// </summary>
+    static readonly Dictionary<int, int> ReceiverPids = new()
+    {
+        [0x6001] = 0x2401,   // Dock 2 Pro → Vader 5 Pro
+    };
+
     readonly Dictionary<string, BatteryReading> _seen = [];
 
     public string Name => "Flydigi (HID)";
@@ -22,13 +31,33 @@ public sealed class FlydigiHidProvider : IBatteryProvider
     IReadOnlyList<BatteryReading> Query(CancellationToken ct)
     {
         var readings = new Dictionary<string, BatteryReading>();
-        foreach (var dev in DeviceList.Local.GetHidDevices(FlydigiProtocol.VendorId).Where(IsCommandInterface))
+        var all = DeviceList.Local.GetHidDevices(FlydigiProtocol.VendorId).ToList();
+        foreach (var dev in all
+                     .Where(d => !ReceiverPids.ContainsKey(d.ProductID))
+                     .Where(IsCommandInterface))
         {
             ct.ThrowIfCancellationRequested();
             var reading = QueryDevice(dev);
             if (reading is null) continue;
             readings[reading.Id] = reading;
             _seen[reading.Id] = reading;
+        }
+
+        // Dock enchufado sin mando: el mando se apaga solo y el dock deja de exponerlo.
+        foreach (var padPid in all.Select(d => d.ProductID).Where(ReceiverPids.ContainsKey).Select(p => ReceiverPids[p]).Distinct())
+        {
+            var id = $"flydigi:{padPid:X4}";
+            if (readings.ContainsKey(id) || _seen.ContainsKey(id)) continue;
+            readings[id] = new BatteryReading
+            {
+                Id = id,
+                Name = FlydigiProtocol.Find(padPid).Name,
+                Source = Name,
+                Kind = DeviceKind.Controller,
+                HardwareId = BatteryReading.Hw(FlydigiProtocol.VendorId, padPid),
+                Connected = false,
+                Note = "Mando apagado (el dock está enchufado)",
+            };
         }
 
         // Respondía y ahora no: mando apagado o fuera del alcance del receptor.
@@ -60,12 +89,13 @@ public sealed class FlydigiHidProvider : IBatteryProvider
                 return new BatteryReading
                 {
                     Id = $"flydigi:{dev.ProductID:X4}",
+                    HardwareId = BatteryReading.Hw(FlydigiProtocol.VendorId, dev.ProductID),
                     Name = model.Name,
                     Source = Name,
                     Kind = DeviceKind.Controller,
                     Level = info.Percent,
                     Charging = info.Charging,
-                    Note = model.Scale >= 20 ? "El mando informa la batería en pasos de 20 %" : null,
+                    Note = model.Scale >= 20 ? "Informa la batería de a escalones de 20 %" : null,
                 };
             }
         }
