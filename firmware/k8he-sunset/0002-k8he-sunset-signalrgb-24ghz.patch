@@ -1,0 +1,75 @@
+K8 HE sunset v4: SignalRGB por 2.4 GHz
+
+Se aplica con `git apply` encima de 0001-k8he-sunset-signalrgb-bateria.patch.
+
+- signalrgb.c: atiende los comandos de SignalRGB que llegan por el receptor
+  Keychron Link (antes descartaba todo lo que no viniera por USB). Las
+  respuestas vuelven por el mismo camino con kc_raw_hid_send(src, ...).
+- lkbt51.c: cada paquete raw HID recibido por radio se copia a su propio
+  buffer (16, uno por lugar de la cola de eventos). Antes compartían un único
+  buffer estático, y si se encolaban varios antes de procesarse (ráfagas de
+  SignalRGB durante send_string o tap_code_delay) todos quedaban con los datos
+  del último.
+
+diff --git a/keyboards/keychron/common/wireless/lkbt51.c b/keyboards/keychron/common/wireless/lkbt51.c
+index 18293df..5911dfa 100644
+--- a/keyboards/keychron/common/wireless/lkbt51.c
++++ b/keyboards/keychron/common/wireless/lkbt51.c
+@@ -877,10 +877,19 @@ static void lkbt51_event_handler(uint8_t evt_type, uint8_t* data, uint8_t len, u
+             break;
+         case LKBT51_CMD_RAW_HID_RX: {
+             kc_printf("LKBT51_CMD_RAW_HID_RX\n");
+-            static uint8_t raw_hid_data[64];
+-            memcpy(raw_hid_data, data, len);
++            /* Un buffer por evento encolado: el evento guarda solo un puntero, y con un único
++             * buffer estático varios paquetes encolados antes de procesarse (ráfagas de
++             * SignalRGB durante send_string o tap_code_delay) terminaban todos con los datos
++             * del último. 16 >= capacidad de la cola de eventos (WT_EVENT_QUEUE_SIZE - 1). */
++            static uint8_t raw_hid_data[16][64];
++            static uint8_t raw_hid_slot = 0;
++            uint8_t*       slot         = raw_hid_data[raw_hid_slot];
++            raw_hid_slot                = (raw_hid_slot + 1) % 16;
++            if (len > 64) len = 64;
++            memset(slot, 0, 64);
++            memcpy(slot, data, len);
+             event.evt_type            = EVT_RAW_HID;
+-            event.params.raw_hid_data = raw_hid_data;
++            event.params.raw_hid_data = slot;
+         } break;
+ 
+         default:
+diff --git a/keyboards/keychron/k8_he/ansi/keymaps/sunset/keymap.c b/keyboards/keychron/k8_he/ansi/keymaps/sunset/keymap.c
+index 9e3c417..429c6b6 100644
+--- a/keyboards/keychron/k8_he/ansi/keymaps/sunset/keymap.c
++++ b/keyboards/keychron/k8_he/ansi/keymaps/sunset/keymap.c
+@@ -19,7 +19,7 @@
+  *    el de Keychron, salvo que en la capa Windows las tres teclas de arriba a la
+  *    derecha son F20, F21 y F22.
+  *  - Efecto RGB "Sunset Wave" (Fn + Backspace lo activa).
+- *  - Protocolo SignalRGB 1.0.6 (por cable).
++ *  - Protocolo SignalRGB 1.0.6 (por cable y por 2.4 GHz).
+  *  - Comando raw HID de batería para BatteryTray (por cable y por 2.4 GHz).
+  *  - Perfil HE por defecto = el perfil exportado del Launcher.
+  */
+diff --git a/keyboards/keychron/k8_he/ansi/keymaps/sunset/signalrgb.c b/keyboards/keychron/k8_he/ansi/keymaps/sunset/signalrgb.c
+index 8d1d682..f610cf2 100644
+--- a/keyboards/keychron/k8_he/ansi/keymaps/sunset/signalrgb.c
++++ b/keyboards/keychron/k8_he/ansi/keymaps/sunset/signalrgb.c
+@@ -5,7 +5,8 @@
+  *  - Se engancha en kc_raw_hid_rx_user() (firmware de Keychron) en vez de via_command_kb().
+  *  - Responde con kc_raw_hid_send() para respetar el origen del pedido.
+  *  - El modo "SignalRGB" es un efecto de rgb_matrix_user.inc (RGB_MATRIX_CUSTOM_SIGNALRGB).
+- *  - Solo atiende pedidos por cable, como el plugin. */
++ *  - Atiende pedidos por cable y por 2.4 GHz (receptor Keychron Link, con WILRESS_RAW_ENABLE).
++ *    La respuesta vuelve por el mismo camino gracias a kc_raw_hid_send(src, ...). */
+ #include QMK_KEYBOARD_H
+ #include "signalrgb.h"
+ #include "raw_hid.h"
+@@ -52,7 +53,6 @@ static void srgb_stream(uint8_t src, uint8_t *data) {
+ 
+ bool signalrgb_rx(uint8_t src, uint8_t *data, uint8_t length) {
+     if (data[0] < SRGB_GET_QMK_VERSION || data[0] > SRGB_GET_FIRMWARE_TYPE) return false;
+-    if (src != RAW_HID_SRC_USB) return true;   // SignalRGB solo funciona por cable
+ 
+     switch (data[0]) {
+         case SRGB_GET_QMK_VERSION:
